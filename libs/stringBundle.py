@@ -41,6 +41,20 @@ class StringBundle:
                 print('Invalid locale')
                 locale_str = 'en'
 
+        # <<< zh-CN patch >>> begin
+        # Windows 中文系统上 locale.getlocale() 返回 'Chinese (Simplified)_China',
+        # 拼不出 :/strings-zh-CN 资源路径, 导致界面永远英文.
+        # 回退到 POSIX 风格的 getdefaultlocale() (如 'zh_CN') 即可命中中文资源.
+        if 'zh' not in ustr(locale_str).lower():
+            posix = None
+            try:
+                posix = locale.getdefaultlocale()[0]
+            except Exception:
+                pass
+            if posix and 'zh' in ustr(posix).lower():
+                locale_str = posix
+        # <<< zh-CN patch >>> end
+
         return StringBundle(cls.__create_key, locale_str)
 
     def get_string(self, string_id):

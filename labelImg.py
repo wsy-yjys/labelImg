@@ -170,6 +170,16 @@ class MainWindow(QMainWindow, WindowMixin):
         self.file_list_widget.itemDoubleClicked.connect(self.file_item_double_clicked)
         file_list_layout = QVBoxLayout()
         file_list_layout.setContentsMargins(0, 0, 0, 0)
+        # <<< search patch >>> begin: search box above file list
+        self.file_search_edit = QLineEdit()
+        self.file_search_edit.setPlaceholderText(u'按文件名搜索 (Ctrl+F, 回车跳转)')
+        self.file_search_edit.setClearButtonEnabled(True)
+        self.file_search_edit.textChanged.connect(self.apply_file_list_filter)
+        self.file_search_edit.returnPressed.connect(self.file_search_jump)
+        file_list_layout.addWidget(self.file_search_edit)
+        self.file_search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
+        self.file_search_shortcut.activated.connect(self.focus_file_search)
+        # <<< search patch >>> end
         file_list_layout.addWidget(self.file_list_widget)
         file_list_container = QWidget()
         file_list_container.setLayout(file_list_layout)
@@ -177,6 +187,12 @@ class MainWindow(QMainWindow, WindowMixin):
         self.file_dock.setObjectName(get_str('files'))
         self.file_dock.setWidget(file_list_container)
 
+        # <<< undo patch >>> begin
+        self._undo_stack = []
+        self._undo_restoring = False
+        self.undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self.undo_shortcut.activated.connect(self._undo_step)
+        # <<< undo patch >>> end
         self.zoom_widget = ZoomWidget()
         self.color_dialog = ColorDialog(parent=self)
 
@@ -196,6 +212,10 @@ class MainWindow(QMainWindow, WindowMixin):
 
         self.canvas.newShape.connect(self.new_shape)
         self.canvas.shapeMoved.connect(self.set_dirty)
+        # <<< undo patch >>> v2: shapeMoved fires per-frame while dragging;
+        # mark pending, push a single snapshot on mouse release
+        self.canvas.shapeMoved.connect(self._on_shape_moved)
+        self.canvas.installEventFilter(self)
         self.canvas.selectionChanged.connect(self.shape_selection_changed)
         self.canvas.drawingPolygon.connect(self.toggle_drawing_sensitive)
 
@@ -382,6 +402,11 @@ class MainWindow(QMainWindow, WindowMixin):
             recentFiles=QMenu(get_str('menu_openRecent')),
             labelList=label_menu)
 
+        # <<< label-color patch >>> menu entry
+        self.label_color_action = QAction(u'类别颜色...', self)
+        self.label_color_action.triggered.connect(self.open_label_color_dialog)
+        self.menus.view.addAction(self.label_color_action)
+
         # Auto saving : Enable auto saving if pressing next
         self.auto_saving = QAction(get_str('autoSaveMode'), self)
         self.auto_saving.setCheckable(True)
@@ -505,6 +530,20 @@ class MainWindow(QMainWindow, WindowMixin):
         self.label_coordinates = QLabel('')
         self.statusBar().addPermanentWidget(self.label_coordinates)
 
+        # <<< restore-last-dirs patch >>> begin
+        # No path given on the command line: restore the last opened image
+        # dir (recorded by closeEvent) plus classes.txt from the save dir.
+        if not self.file_path and self.last_open_dir and os.path.isdir(ustr(self.last_open_dir)):
+            # <<< restore-last-file patch >>> also jump back to the last viewed image
+            _last_file = ustr(settings.get('lastOpenFile', '')) or None
+            self.queue_event(partial(self.restore_last_session,
+                                     ustr(self.last_open_dir), _last_file))
+            if self.default_save_dir:
+                cls_file = os.path.join(ustr(self.default_save_dir), 'classes.txt')
+                if os.path.exists(cls_file):
+                    self.load_predefined_classes(cls_file)
+        # <<< restore-last-dirs patch >>> end
+
         # Open Dir if default file
         if self.file_path and os.path.isdir(self.file_path):
             self.open_dir_dialog(dir_path=self.file_path, silent=True)
@@ -517,6 +556,20 @@ class MainWindow(QMainWindow, WindowMixin):
         if event.key() == Qt.Key_Control:
             # Draw rectangle if Ctrl is pressed
             self.canvas.set_drawing_shape_to_square(True)
+        # <<< esc-exit-drawing patch >>> begin
+        elif event.key() == Qt.Key_Escape and self.canvas.isEnabled() and self.canvas.drawing():
+            # leave box-drawing mode: discard half-drawn points, restore the
+            # cursor and switch the canvas back to editing
+            self.canvas.current = None
+            self.canvas.drawingPolygon.emit(False)
+            self.canvas.update()
+            self.canvas.set_editing(True)
+            self.canvas.restore_cursor()
+            if self.advanced():
+                self.toggle_draw_mode(True)
+            else:
+                self.actions.create.setEnabled(True)
+        # <<< esc-exit-drawing patch >>> end
 
     # Support Functions #
     def set_format(self, save_format):
@@ -585,6 +638,83 @@ class MainWindow(QMainWindow, WindowMixin):
     def set_advanced(self):
         self.tools.clear()
         add_actions(self.tools, self.actions.advanced)
+
+    # <<< undo patch >>> begin: snapshot-based undo (Ctrl+Z)
+    def _snapshot_shapes(self):
+        snap = []
+        for sh in self.canvas.shapes:
+            pts = [(p.x(), p.y()) for p in sh.points]
+            lc = sh.line_color.getRgb() if sh.line_color else None
+            fc = sh.fill_color.getRgb() if sh.fill_color else None
+            snap.append((ustr(sh.label), pts, lc, fc, bool(sh.difficult)))
+        return snap
+
+    def _undo_push(self):
+        if self._undo_restoring:
+            return
+        snap = self._snapshot_shapes()
+        if self._undo_stack and self._undo_stack[-1] == snap:
+            return
+        self._undo_stack.append(snap)
+        if len(self._undo_stack) > 30:
+            self._undo_stack.pop(0)
+
+    def _undo_reset(self):
+        if self._undo_restoring:
+            return
+        self._undo_stack = [self._snapshot_shapes()]
+
+    def _undo_step(self):
+        # Ctrl+Z inside a text edit should undo text, not shapes
+        focus = QApplication.focusWidget()
+        if isinstance(focus, QLineEdit):
+            focus.undo()
+            return
+        if len(self._undo_stack) < 2:
+            self.statusBar().showMessage(u'没有可撤销的操作')
+            return
+        self._undo_stack.pop()
+        snap = self._undo_stack[-1]
+        self._undo_restoring = True
+        try:
+            self.label_list.clear()
+            self.items_to_shapes = {}
+            self.shapes_to_items = {}
+            self.canvas.shapes = []
+            self.load_labels(snap)
+            for action in self.actions.onShapesPresent:
+                action.setEnabled(not self.no_shapes())
+        finally:
+            self._undo_restoring = False
+        self.set_dirty()
+        self.paint_canvas()
+        self.statusBar().showMessage(u'已撤销 (还可撤销 %d 步)' % (len(self._undo_stack) - 1))
+
+    def _on_shape_moved(self):
+        # v2: shapeMoved fires every mouse-move frame during a drag;
+        # remember it and push a single snapshot on mouse release
+        self._move_pending = True
+
+    def eventFilter(self, obj, event):
+        if obj is self.canvas and event.type() == QEvent.MouseButtonRelease                 and getattr(self, '_move_pending', False):
+            self._move_pending = False
+            self._undo_push()
+        return QMainWindow.eventFilter(self, obj, event)
+    # <<< undo patch >>> end
+
+    # <<< restore-last-file patch >>> begin
+    def restore_last_session(self, dir_path, file_path=None):
+        """Reopen the last dir, then jump to the image viewed last time."""
+        self.import_dir_images(dir_path)
+        if not file_path:
+            return
+        norm = os.path.normpath(ustr(file_path))
+        for i, p in enumerate(self.m_img_list):
+            if os.path.normpath(ustr(p)) == norm:
+                self.cur_img_idx = i
+                self.load_file(ustr(p))
+                return
+    # <<< restore-last-file patch >>> end
 
     def set_dirty(self):
         self.dirty = True
@@ -723,12 +853,38 @@ class MainWindow(QMainWindow, WindowMixin):
         item = self.current_item()
         if not item:
             return
+        # <<< label-edit-list patch >>> begin
+        # old: self.label_dialog was created at startup with an empty
+        # label_hist, so editing showed a bare text input with no pickable
+        # list; rebuild it each time from classes.txt/history
+        candidates = []
+        seen = set()
+        for name in list(self.label_hist):
+            if name and name not in seen:
+                seen.add(name)
+                candidates.append(name)
+        for shape in self.canvas.shapes:
+            name = ustr(shape.label)
+            if name and name not in seen:
+                seen.add(name)
+                candidates.append(name)
+        if ustr(item.text()) not in seen:
+            candidates.insert(0, ustr(item.text()))
+        self.label_dialog = LabelDialog(parent=self, list_item=candidates)
+        # <<< label-edit-list patch >>> end
         text = self.label_dialog.pop_up(item.text())
         if text is not None:
             item.setText(text)
-            item.setBackground(generate_color_by_text(text))
+            item.setBackground(get_label_color(text))
+            # <<< undo patch >>> keep shape.label in sync so snapshots see it
+            _shape = self.items_to_shapes.get(item)
+            if _shape is not None and _shape.label != text:
+                _shape.label = text
+                _shape.line_color = get_label_color(text)
             self.set_dirty()
             self.update_combo_box()
+            # <<< undo patch >>> snapshot after a label edit
+            self._undo_push()
 
     # Tzutalin 20160906 : Add file list and dock to move faster
     def file_item_double_clicked(self, item=None):
@@ -736,6 +892,30 @@ class MainWindow(QMainWindow, WindowMixin):
         filename = self.m_img_list[self.cur_img_idx]
         if filename:
             self.load_file(filename)
+
+    # <<< search patch >>> begin
+    def apply_file_list_filter(self, text):
+        """Filter the file list by substring (case-insensitive)."""
+        text = ustr(text).strip().lower()
+        for i in range(self.file_list_widget.count()):
+            item = self.file_list_widget.item(i)
+            item.setHidden(bool(text) and text not in ustr(item.text()).lower())
+
+    def file_search_jump(self):
+        """Enter: load the first visible file in the filtered list."""
+        for i in range(self.file_list_widget.count()):
+            if not self.file_list_widget.item(i).isHidden():
+                self.file_list_widget.setCurrentRow(i)
+                self.file_item_double_clicked(self.file_list_widget.item(i))
+                return
+
+    def focus_file_search(self):
+        """Ctrl+F: show the file dock and focus the search box."""
+        self.file_dock.show()
+        self.file_dock.raise_()
+        self.file_search_edit.setFocus()
+        self.file_search_edit.selectAll()
+    # <<< search patch >>> end
 
     # Add chris
     def button_state(self, item=None):
@@ -780,12 +960,105 @@ class MainWindow(QMainWindow, WindowMixin):
         self.actions.shapeLineColor.setEnabled(selected)
         self.actions.shapeFillColor.setEnabled(selected)
 
+    # <<< label-color patch >>> begin
+    def open_label_color_dialog(self, _value=False):
+        """Per-label color picker, saved to ~/.labelimg_label_colors.json."""
+        labels = []
+        seen = set()
+        for shape in self.canvas.shapes:
+            name = ustr(shape.label)
+            if name and name not in seen:
+                seen.add(name)
+                labels.append(name)
+        for name in self.label_hist:
+            if ustr(name) not in seen:
+                seen.add(ustr(name))
+                labels.append(ustr(name))
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(u'类别颜色（点击色块修改；暗图建议「一键高亮配色」）')
+        dlg.resize(380, 160 + 26 * max(len(labels), 1))
+        lay = QVBoxLayout(dlg)
+        table = QTableWidget(len(labels), 2, dlg)
+        table.setHorizontalHeaderLabels([u'类别', u'颜色（点击色块修改）'])
+        table.horizontalHeader().setStretchLastSection(True)
+        table.verticalHeader().setVisible(False)
+        table.setColumnWidth(0, 150)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        current = dict(get_label_colors())
+
+        def refresh_rows():
+            for row, name in enumerate(labels):
+                table.setItem(row, 0, QTableWidgetItem(name))
+                rgb = current.get(name)
+                shown = QColor(*rgb) if rgb else generate_color_by_text(name)
+                color_item = QTableWidgetItem(u'' if rgb else u'默认(哈希)')
+                color_item.setBackground(shown)
+                table.setItem(row, 1, color_item)
+
+        def on_cell_clicked(row, col):
+            if col != 1:
+                return
+            name = labels[row]
+            rgb = current.get(name)
+            init = QColor(*rgb) if rgb else generate_color_by_text(name)
+            picked = QColorDialog.getColor(init, dlg, u'选择颜色 - %s' % name)
+            if picked.isValid():
+                current[name] = [picked.red(), picked.green(), picked.blue()]
+                refresh_rows()
+
+        def apply_high_vis():
+            for i, name in enumerate(labels):
+                r, g, b = HIGH_VIS_PALETTE[i % len(HIGH_VIS_PALETTE)]
+                current[name] = [r, g, b]
+            refresh_rows()
+
+        def reset_defaults():
+            for name in labels:
+                current.pop(name, None)
+            refresh_rows()
+
+        refresh_rows()
+        table.cellClicked.connect(on_cell_clicked)
+        lay.addWidget(table)
+
+        btns = QHBoxLayout()
+        btn_high = QPushButton(u'一键高亮配色')
+        btn_reset = QPushButton(u'恢复默认')
+        btn_ok = QPushButton(u'确定')
+        btn_cancel = QPushButton(u'取消')
+        btn_high.clicked.connect(apply_high_vis)
+        btn_reset.clicked.connect(reset_defaults)
+        btn_ok.clicked.connect(dlg.accept)
+        btn_cancel.clicked.connect(dlg.reject)
+        for b in (btn_high, btn_reset):
+            btns.addWidget(b)
+        btns.addStretch(1)
+        btns.addWidget(btn_ok)
+        btns.addWidget(btn_cancel)
+        lay.addLayout(btns)
+
+        if dlg.exec_() == QDialog.Accepted:
+            save_label_colors(current)
+            for shape in self.canvas.shapes:
+                name = ustr(shape.label)
+                if name:
+                    shape.line_color = get_label_color(name)
+                    shape.fill_color = get_label_fill_color(name)
+            for i in range(self.label_list.count()):
+                item = self.label_list.item(i)
+                rgb = current.get(ustr(item.text()))
+                if rgb:
+                    item.setBackground(QColor(*rgb))
+            self.canvas.update()
+    # <<< label-color patch >>> end
+
     def add_label(self, shape):
         shape.paint_label = self.display_label_option.isChecked()
         item = HashableQListWidgetItem(shape.label)
         item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
         item.setCheckState(Qt.Checked)
-        item.setBackground(generate_color_by_text(shape.label))
+        item.setBackground(get_label_color(shape.label))
         self.items_to_shapes[item] = shape
         self.shapes_to_items[shape] = item
         self.label_list.addItem(item)
@@ -822,16 +1095,18 @@ class MainWindow(QMainWindow, WindowMixin):
             if line_color:
                 shape.line_color = QColor(*line_color)
             else:
-                shape.line_color = generate_color_by_text(label)
+                shape.line_color = get_label_color(label)
 
             if fill_color:
                 shape.fill_color = QColor(*fill_color)
             else:
-                shape.fill_color = generate_color_by_text(label)
+                shape.fill_color = get_label_fill_color(label)
 
             self.add_label(shape)
         self.update_combo_box()
         self.canvas.load_shapes(s)
+        # <<< undo patch >>> fresh undo history whenever labels are reloaded
+        self._undo_reset()
 
     def update_combo_box(self):
         # Get the unique labels and add them to the Combobox.
@@ -914,7 +1189,7 @@ class MainWindow(QMainWindow, WindowMixin):
         label = item.text()
         if label != shape.label:
             shape.label = item.text()
-            shape.line_color = generate_color_by_text(shape.label)
+            shape.line_color = get_label_color(shape.label)
             self.set_dirty()
         else:  # User probably changed item visibility
             self.canvas.set_shape_visible(shape, item.checkState() == Qt.Checked)
@@ -943,8 +1218,8 @@ class MainWindow(QMainWindow, WindowMixin):
         self.diffc_button.setChecked(False)
         if text is not None:
             self.prev_label_text = text
-            generate_color = generate_color_by_text(text)
-            shape = self.canvas.set_last_label(text, generate_color, generate_color)
+            generate_color = get_label_color(text)
+            shape = self.canvas.set_last_label(text, generate_color, get_label_fill_color(text))
             self.add_label(shape)
             if self.beginner():  # Switch to edit mode.
                 self.canvas.set_editing(True)
@@ -955,6 +1230,8 @@ class MainWindow(QMainWindow, WindowMixin):
 
             if text not in self.label_hist:
                 self.label_hist.append(text)
+            # <<< undo patch >>> snapshot after a new box is committed
+            self._undo_push()
         else:
             # self.canvas.undoLastLine()
             self.canvas.reset_all_lines()
@@ -1061,9 +1338,25 @@ class MainWindow(QMainWindow, WindowMixin):
                 index = self.m_img_list.index(unicode_file_path)
                 file_widget_item = self.file_list_widget.item(index)
                 file_widget_item.setSelected(True)
+                # <<< filelist-hilite patch >>> begin
+                # make the current row stand out and keep it in view:
+                # persistent row background + current row + auto scroll
+                if getattr(self, '_hilite_file_row', None) != index:
+                    old_row = getattr(self, '_hilite_file_row', None)
+                    if old_row is not None and old_row < self.file_list_widget.count():
+                        old_item = self.file_list_widget.item(old_row)
+                        if old_item is not None:
+                            old_item.setBackground(QBrush())
+                    file_widget_item.setBackground(QColor(255, 235, 59, 180))
+                    self._hilite_file_row = index
+                self.file_list_widget.setCurrentRow(index)
+                self.file_list_widget.scrollToItem(
+                    file_widget_item, QAbstractItemView.PositionAtCenter)
+                # <<< filelist-hilite patch >>> end
             else:
                 self.file_list_widget.clear()
                 self.m_img_list.clear()
+                self._hilite_file_row = None
 
         if unicode_file_path and os.path.exists(unicode_file_path):
             if LabelFile.is_label_file(unicode_file_path):
@@ -1113,10 +1406,11 @@ class MainWindow(QMainWindow, WindowMixin):
             counter = self.counter_str()
             self.setWindowTitle(__appname__ + ' ' + file_path + ' ' + counter)
 
-            # Default : select last item if there is at least one item
-            if self.label_list.count():
-                self.label_list.setCurrentItem(self.label_list.item(self.label_list.count() - 1))
-                self.label_list.item(self.label_list.count() - 1).setSelected(True)
+            # Patch: do not auto-select the last shape when (re)loading an
+            # image, so the last-edited box is not kept highlighted on return.
+            self.canvas.de_select_shape()
+            self.label_list.clearSelection()
+            self.shape_selection_changed(False)
 
             self.canvas.setFocus(True)
             return True
@@ -1213,6 +1507,9 @@ class MainWindow(QMainWindow, WindowMixin):
             settings[SETTING_LAST_OPEN_DIR] = self.last_open_dir
         else:
             settings[SETTING_LAST_OPEN_DIR] = ''
+        # <<< restore-last-file patch >>> remember the image being viewed
+        # (official code wipes SETTING_FILENAME in dir mode on purpose)
+        settings['lastOpenFile'] = ustr(self.file_path) if self.file_path else ''
 
         settings[SETTING_AUTO_SAVE] = self.auto_saving.isChecked()
         settings[SETTING_SINGLE_CLASS] = self.single_class_mode.isChecked()
@@ -1303,6 +1600,8 @@ class MainWindow(QMainWindow, WindowMixin):
         for imgPath in self.m_img_list:
             item = QListWidgetItem(imgPath)
             self.file_list_widget.addItem(item)
+        # <<< search patch >>> re-apply filter after repopulating the list
+        self.apply_file_list_filter(self.file_search_edit.text())
 
     def verify_image(self, _value=False):
         # Proceeding next image without dialog if having any label
@@ -1483,42 +1782,63 @@ class MainWindow(QMainWindow, WindowMixin):
         return os.path.dirname(self.file_path) if self.file_path else '.'
 
     def choose_color1(self):
-        color = self.color_dialog.getColor(self.line_color, u'Choose line color',
-                                           default=DEFAULT_LINE_COLOR)
+        # <<< ctrl-L category color patch >>> begin
+        # old behavior set the global pen color (self.line_color +
+        # Shape.line_color class attribute + drawing preview); the picked
+        # color leaked into every newly drawn box and was never persisted
+        # for YOLO files. Now Ctrl+L assigns the color to a category.
+        shape = self.canvas.selected_shape
+        label = ustr(shape.label) if (shape is not None and shape.label) else None
+        if not label and self.prev_label_text:
+            label = ustr(self.prev_label_text)
+        if not label:
+            QMessageBox.information(
+                self, u'类别颜色',
+                u'请先选中一个框（或先画一个框再按 Ctrl+L），\n'
+                u'所选颜色会应用到该类别的所有框。')
+            return
+        color = self.color_dialog.getColor(
+            get_label_color(label), u'选择类别颜色 - %s' % label,
+            default=DEFAULT_LINE_COLOR)
         if color:
-            self.line_color = color
-            Shape.line_color = color
-            self.canvas.set_drawing_color(color)
+            colors = dict(get_label_colors())
+            colors[label] = [color.red(), color.green(), color.blue()]
+            save_label_colors(colors)
+            for s in self.canvas.shapes:
+                if ustr(s.label) == label:
+                    s.line_color = get_label_color(label)
+                    s.fill_color = get_label_fill_color(label)
+            for i in range(self.label_list.count()):
+                item = self.label_list.item(i)
+                if ustr(item.text()) == label:
+                    item.setBackground(color)
             self.canvas.update()
             self.set_dirty()
+        # <<< ctrl-L category color patch >>> end
 
     def delete_selected_shape(self):
         self.remove_label(self.canvas.delete_selected())
         self.set_dirty()
+        # <<< undo patch >>> snapshot after a shape is deleted
+        self._undo_push()
         if self.no_shapes():
             for action in self.actions.onShapesPresent:
                 action.setEnabled(False)
 
     def choose_shape_line_color(self):
-        color = self.color_dialog.getColor(self.line_color, u'Choose Line Color',
-                                           default=DEFAULT_LINE_COLOR)
-        if color:
-            self.canvas.selected_shape.line_color = color
-            self.canvas.update()
-            self.set_dirty()
+        # <<< ctrl-L category color patch >>> same category semantics
+        self.choose_color1()
 
     def choose_shape_fill_color(self):
-        color = self.color_dialog.getColor(self.fill_color, u'Choose Fill Color',
-                                           default=DEFAULT_FILL_COLOR)
-        if color:
-            self.canvas.selected_shape.fill_color = color
-            self.canvas.update()
-            self.set_dirty()
+        # <<< ctrl-L category color patch >>> same category semantics
+        self.choose_color1()
 
     def copy_shape(self):
         self.canvas.end_move(copy=True)
         self.add_label(self.canvas.selected_shape)
         self.set_dirty()
+        # <<< undo patch >>> snapshot after a shape is duplicated
+        self._undo_push()
 
     def move_shape(self):
         self.canvas.end_move(copy=False)

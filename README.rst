@@ -1,284 +1,84 @@
-LabelImg
-========
+labelImg (定制版 / customized)
+===============================
 
-.. image:: https://img.shields.io/pypi/v/labelimg.svg
-        :target: https://pypi.python.org/pypi/labelimg
+基于 `HumanSignal/labelImg <https://github.com/HumanSignal/labelImg>`_ **v1.8.6**（官方最后版本，2021 年起停更）的深度定制版。
+在不动摇原有标注流程的前提下，围绕"长时间、大批量复核标注"场景做了 **13 项功能增强 + 7 处问题修复**。
 
-.. image:: https://img.shields.io/travis/tzutalin/labelImg.svg
-        :target: https://travis-ci.org/tzutalin/labelImg
+验证环境：Windows 11 + Python 3.9 + PyQt5 5.15。
 
-.. image:: https://img.shields.io/badge/lang-en-blue.svg
-        :target: https://github.com/tzutalin/labelImg/blob/master/README.zh.rst
+.. contents:: 目录
 
-.. image:: https://img.shields.io/badge/lang-zh-green.svg
-        :target: https://github.com/tzutalin/labelImg/blob/master/readme/README.zh.rst
+新功能
+------
 
-.. image:: https://img.shields.io/badge/lang-zh--TW-green.svg
-    :target: (https://github.com/jonatasemidio/multilanguage-readme-pattern/blob/master/README.pt-br.md
+- **文件名搜索**：``Ctrl+F`` 实时过滤文件列表（不区分大小写子串匹配），回车跳转加载目标图——按复核清单逐张定位不用翻页
+- **中文界面**：启用官方内置但从未生效的 zh-CN 语言资源
+- **角点配色**：4 个角点颜色跟随所属框边框色，多类别嵌套时角点归属一眼可辨
+- **启动恢复**：自动载入上次的图片目录 / 标签目录 / classes.txt，换数据集后免手动重选
+- **类别配色**：颜色映射持久化（``~/.labelimg_label_colors.json``），"查看"菜单提供配色对话框与一键高亮配色
+- **Ctrl+L 类别级改色**：给选中框所在类别设色、同类全部框即刷；右键两个取色入口同逻辑
+- **嵌套框选中**：点击选面积最小的框；同一位置再点在堆叠候选间轮换（小→大→小…）
+- **Ctrl+Z 撤销**：快照式 30 步，覆盖画框/删框/复制/拖动/改标签/改色；输入框内自动转发为文本撤销
+- **恢复上次那张图**：正常关闭时记录，启动自动跳回正在复核的那张
+- **文件列表高亮**：当前图所在行黄色背景 + 自动滚动居中跟随，200 张的列表里不再迷路
+- **右键编辑标签可选列表**：弹窗内从类别列表点选（点击填入、双击确认），不再只能手打
+- **ESC 退出画框模式**：丢弃画到一半的点并切回编辑模式，不再被卡在画框状态
+- **hover 高亮跟随**：悬停高亮"包含鼠标位置的最小框"，与点击选中同一规则，所见即所得
 
-LabelImg is a graphical image annotation tool.
+问题修复
+--------
 
-It is written in Python and uses Qt for its graphical interface.
+- **中文界面永远英文**：中文 Windows 的 ``locale.getlocale()`` 返回 ``'Chinese (Simplified)_China'``，拼不出内置 ``:/strings-zh-CN`` 资源路径；回退 ``getdefaultlocale()`` 后命中
+- **嵌套轮换永不触发**："同点"阈值按图像坐标算，图片缩放显示时屏幕 1px 手抖 = 多倍图像 px；改为屏幕像素口径 ``2.0 / scale``
+- **hover 与点击不一致**：悬停高亮按创建倒序取第一个命中（大框挡小框），与点击修复前的 bug 同源；改为与点击同规则
+- **撤销一次拖动要按很多下**：``shapeMoved`` 实为拖动过程中每帧触发而非结束信号；改为鼠标释放时压一次快照
+- **新画框实心纯色**：``set_last_label`` 把 alpha 255 线色误传 fill 参数；fill 改传专用填充色（alpha 100）
+- **切图自动选中最后框**：去掉切换图片后的自动选中，避免误操作
+- **改标签不落盘**：``edit_label`` 只改 UI item 不同步 ``shape.label``，保存与撤销都看不到修改；补数据层同步
 
-Annotations are saved as XML files in PASCAL VOC format, the format used
-by `ImageNet <http://www.image-net.org/>`__.  Besides, it also supports YOLO and CreateML formats.
+补丁脚本
+--------
 
-.. image:: https://raw.githubusercontent.com/tzutalin/labelImg/master/demo/demo3.jpg
-     :alt: Demo Image
+所有改动同时以幂等脚本形式放在 ``patches/``（默认作用于本仓库源码；也可 ``python xxx_patch.py --target <你安装的文件路径>`` 给自己的 labelImg 1.8.6 打补丁，``--restore`` 还原）：
 
-.. image:: https://raw.githubusercontent.com/tzutalin/labelImg/master/demo/demo.jpg
-     :alt: Demo Image
+.. code:: text
 
-`Watch a demo video <https://youtu.be/p0nR2YsCY_U>`__
+    labelimg_search_patch.py             文件名搜索（Ctrl+F）
+    labelimg_i18n_patch.py               中文界面
+    labelimg_vertex_color_patch.py       角点颜色跟随框色
+    labelimg_restore_dirs_patch.py       启动恢复上次目录
+    labelimg_label_color_patch.py        类别颜色自定义
+    labelimg_ctrll_category_patch.py     Ctrl+L 类别级改色
+    labelimg_nested_select_patch.py      嵌套框选中（分阶段：v1 选中→v2 轮换阈值→v3 hover）
+    labelimg_undo_patch.py               Ctrl+Z 撤销（分阶段：v1 基础→v2 单次拖动一步）
+    labelimg_restore_last_file_patch.py  恢复上次查看的那张图
+    labelimg_filelist_hilite_patch.py    文件列表当前行高亮
+    labelimg_edit_label_list_patch.py    右键编辑标签可选列表
+    labelimg_esc_exit_patch.py           ESC 退出画框模式
 
-Installation
-------------------
+改动源码文件：``labelImg.py``、``libs/canvas.py``、``libs/shape.py``、``libs/stringBundle.py``、``libs/utils.py``。
 
-Get from PyPI but only python3.0 or above
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-This is the simplest (one-command) install method on modern Linux distributions such as Ubuntu and Fedora.
+安装
+----
 
-.. code:: shell
+方式一：直接用本仓库源码
 
-    pip3 install labelImg
-    labelImg
-    labelImg [IMAGE_PATH] [PRE-DEFINED CLASS FILE]
+.. code:: bash
 
-
-Build from source
-~~~~~~~~~~~~~~~~~
-
-Linux/Ubuntu/Mac requires at least `Python
-2.6 <https://www.python.org/getit/>`__ and has been tested with `PyQt
-4.8 <https://www.riverbankcomputing.com/software/pyqt/intro>`__. However, `Python
-3 or above <https://www.python.org/getit/>`__ and  `PyQt5 <https://pypi.org/project/PyQt5/>`__ are strongly recommended.
-
-
-Ubuntu Linux
-^^^^^^^^^^^^
-
-Python 3 + Qt5
-
-.. code:: shell
-
-    sudo apt-get install pyqt5-dev-tools
-    sudo pip3 install -r requirements/requirements-linux-python3.txt
-    make qt5py3
-    python3 labelImg.py
-    python3 labelImg.py [IMAGE_PATH] [PRE-DEFINED CLASS FILE]
-
-macOS
-^^^^^
-
-Python 3 + Qt5
-
-.. code:: shell
-
-    brew install qt  # Install qt-5.x.x by Homebrew
-    brew install libxml2
-
-    or using pip
-
-    pip3 install pyqt5 lxml # Install qt and lxml by pip
-
-    make qt5py3
-    python3 labelImg.py
-    python3 labelImg.py [IMAGE_PATH] [PRE-DEFINED CLASS FILE]
-
-
-Python 3 Virtualenv (Recommended)
-
-Virtualenv can avoid a lot of the QT / Python version issues
-
-.. code:: shell
-
-    brew install python3
-    pip3 install pipenv
-    pipenv run pip install pyqt5==5.15.2 lxml
-    pipenv run make qt5py3
-    pipenv run python3 labelImg.py
-    [Optional] rm -rf build dist; python setup.py py2app -A;mv "dist/labelImg.app" /Applications
-
-Note: The Last command gives you a nice .app file with a new SVG Icon in your /Applications folder. You can consider using the script: build-tools/build-for-macos.sh
-
-
-Windows
-^^^^^^^
-
-Install `Python <https://www.python.org/downloads/windows/>`__,
-`PyQt5 <https://www.riverbankcomputing.com/software/pyqt/download5>`__
-and `install lxml <http://lxml.de/installation.html>`__.
-
-Open cmd and go to the `labelImg <#labelimg>`__ directory
-
-.. code:: shell
-
-    pyrcc4 -o libs/resources.py resources.qrc
-    For pyqt5, pyrcc5 -o libs/resources.py resources.qrc
-
+    conda create -n labelimg python=3.9 -y
+    conda activate labelimg
+    pip install pyqt5 lxml
     python labelImg.py
-    python labelImg.py [IMAGE_PATH] [PRE-DEFINED CLASS FILE]
 
-Windows + Anaconda
-^^^^^^^^^^^^^^^^^^
+方式二：pip 安装官方版后用补丁脚本
 
-Download and install `Anaconda <https://www.anaconda.com/download/#download>`__ (Python 3+)
+.. code:: bash
 
-Open the Anaconda Prompt and go to the `labelImg <#labelimg>`__ directory
+    pip install labelimg          # 1.8.6
+    python patches/labelimg_search_patch.py --target <site-packages 下对应文件>
+    # ... 按需打其余补丁
 
-.. code:: shell
+原版说明
+--------
 
-    conda install pyqt=5
-    conda install -c anaconda lxml
-    pyrcc5 -o libs/resources.py resources.qrc
-    python labelImg.py
-    python labelImg.py [IMAGE_PATH] [PRE-DEFINED CLASS FILE]
-
-Use Docker
-~~~~~~~~~~~~~~~~~
-.. code:: shell
-
-    docker run -it \
-    --user $(id -u) \
-    -e DISPLAY=unix$DISPLAY \
-    --workdir=$(pwd) \
-    --volume="/home/$USER:/home/$USER" \
-    --volume="/etc/group:/etc/group:ro" \
-    --volume="/etc/passwd:/etc/passwd:ro" \
-    --volume="/etc/shadow:/etc/shadow:ro" \
-    --volume="/etc/sudoers.d:/etc/sudoers.d:ro" \
-    -v /tmp/.X11-unix:/tmp/.X11-unix \
-    tzutalin/py2qt4
-
-    make qt4py2;./labelImg.py
-
-You can pull the image which has all of the installed and required dependencies. `Watch a demo video <https://youtu.be/nw1GexJzbCI>`__
-
-
-Usage
------
-
-Steps (PascalVOC)
-~~~~~~~~~~~~~~~~~
-
-1. Build and launch using the instructions above.
-2. Click 'Change default saved annotation folder' in Menu/File
-3. Click 'Open Dir'
-4. Click 'Create RectBox'
-5. Click and release left mouse to select a region to annotate the rect
-   box
-6. You can use right mouse to drag the rect box to copy or move it
-
-The annotation will be saved to the folder you specify.
-
-You can refer to the below hotkeys to speed up your workflow.
-
-Steps (YOLO)
-~~~~~~~~~~~~
-
-1. In ``data/predefined_classes.txt`` define the list of classes that will be used for your training.
-
-2. Build and launch using the instructions above.
-
-3. Right below "Save" button in the toolbar, click "PascalVOC" button to switch to YOLO format.
-
-4. You may use Open/OpenDIR to process single or multiple images. When finished with a single image, click save.
-
-A txt file of YOLO format will be saved in the same folder as your image with same name. A file named "classes.txt" is saved to that folder too. "classes.txt" defines the list of class names that your YOLO label refers to.
-
-Note:
-
-- Your label list shall not change in the middle of processing a list of images. When you save an image, classes.txt will also get updated, while previous annotations will not be updated.
-
-- You shouldn't use "default class" function when saving to YOLO format, it will not be referred.
-
-- When saving as YOLO format, "difficult" flag is discarded.
-
-Create pre-defined classes
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-You can edit the
-`data/predefined\_classes.txt <https://github.com/tzutalin/labelImg/blob/master/data/predefined_classes.txt>`__
-to load pre-defined classes
-
-Hotkeys
-~~~~~~~
-
-+--------------------+--------------------------------------------+
-| Ctrl + u           | Load all of the images from a directory    |
-+--------------------+--------------------------------------------+
-| Ctrl + r           | Change the default annotation target dir   |
-+--------------------+--------------------------------------------+
-| Ctrl + s           | Save                                       |
-+--------------------+--------------------------------------------+
-| Ctrl + d           | Copy the current label and rect box        |
-+--------------------+--------------------------------------------+
-| Ctrl + Shift + d   | Delete the current image                   |
-+--------------------+--------------------------------------------+
-| Space              | Flag the current image as verified         |
-+--------------------+--------------------------------------------+
-| w                  | Create a rect box                          |
-+--------------------+--------------------------------------------+
-| d                  | Next image                                 |
-+--------------------+--------------------------------------------+
-| a                  | Previous image                             |
-+--------------------+--------------------------------------------+
-| del                | Delete the selected rect box               |
-+--------------------+--------------------------------------------+
-| Ctrl++             | Zoom in                                    |
-+--------------------+--------------------------------------------+
-| Ctrl--             | Zoom out                                   |
-+--------------------+--------------------------------------------+
-| ↑→↓←               | Keyboard arrows to move selected rect box  |
-+--------------------+--------------------------------------------+
-
-**Verify Image:**
-
-When pressing space, the user can flag the image as verified, a green background will appear.
-This is used when creating a dataset automatically, the user can then through all the pictures and flag them instead of annotate them.
-
-**Difficult:**
-
-The difficult field is set to 1 indicates that the object has been annotated as "difficult", for example, an object which is clearly visible but difficult to recognize without substantial use of context.
-According to your deep neural network implementation, you can include or exclude difficult objects during training.
-
-How to reset the settings
-~~~~~~~~~~~~~~~~~~~~~~~~~
-
-In case there are issues with loading the classes, you can either:
-
-1. From the top menu of the labelimg click on Menu/File/Reset All
-2. Remove the `.labelImgSettings.pkl` from your home directory. In Linux and Mac you can do:
-    `rm ~/.labelImgSettings.pkl`
-
-
-How to contribute
-~~~~~~~~~~~~~~~~~
-
-Send a pull request
-
-License
-~~~~~~~
-`Free software: MIT license <https://github.com/tzutalin/labelImg/blob/master/LICENSE>`_
-
-Citation: Tzutalin. LabelImg. Git code (2015). https://github.com/tzutalin/labelImg
-
-Related and additional tools
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-1. `ImageNet Utils <https://github.com/tzutalin/ImageNet_Utils>`__ to
-   download image, create a label text for machine learning, etc
-2. `Use Docker to run labelImg <https://hub.docker.com/r/tzutalin/py2qt4>`__
-3. `Generating the PASCAL VOC TFRecord files <https://github.com/tensorflow/models/blob/4f32535fe7040bb1e429ad0e3c948a492a89482d/research/object_detection/g3doc/preparing_inputs.md#generating-the-pascal-voc-tfrecord-files>`__
-4. `App Icon based on Icon by Nick Roach (GPL) <https://www.elegantthemes.com/>`__
-5. `Setup python development in vscode <https://tzutalin.blogspot.com/2019/04/set-up-visual-studio-code-for-python-in.html>`__
-6. `The link of this project on iHub platform <https://code.ihub.org.cn/projects/260/repository/labelImg>`__
-7. `Convert annotation files to CSV format or format for Google Cloud AutoML <https://github.com/tzutalin/labelImg/tree/master/tools>`__
-
-
-
-Stargazers over time
-~~~~~~~~~~~~~~~~~~~~
-
-.. image:: https://starchart.cc/tzutalin/labelImg.svg
-
+labelImg 是一个经典的图像标注工具（VOC / YOLO / CreateML 格式），原 README 见 `HumanSignal/labelImg <https://github.com/HumanSignal/labelImg>`_。

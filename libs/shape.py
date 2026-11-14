@@ -144,7 +144,12 @@ class Shape(object):
         if self._highlight_index is not None:
             self.vertex_fill_color = self.h_vertex_fill_color
         else:
-            self.vertex_fill_color = Shape.vertex_fill_color
+            # <<< vertex-color patch >>> begin
+            # follow this shape's border color instead of the global green,
+            # so vertices of different labels are distinguishable
+            self.vertex_fill_color = (self.select_line_color if self.selected
+                                      else self.line_color)
+            # <<< vertex-color patch >>> end
         if shape == self.P_SQUARE:
             path.addRect(point.x() - d / 2, point.y() - d / 2, d, d)
         elif shape == self.P_ROUND:

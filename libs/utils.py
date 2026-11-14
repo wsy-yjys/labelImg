@@ -88,6 +88,66 @@ def generate_color_by_text(text):
     return QColor(r, g, b, 100)
 
 
+# <<< label-color patch >>> begin
+import os
+import json as _json
+from PyQt5.QtGui import QColor as _QColor
+
+LABEL_COLOR_FILE = os.path.join(os.path.expanduser('~'), '.labelimg_label_colors.json')
+
+# 高可见调色板: 暗背景/深色车窗上足够醒目的亮色
+HIGH_VIS_PALETTE = [
+    (255, 64, 64), (255, 215, 0), (0, 255, 255), (0, 255, 128),
+    (255, 128, 0), (255, 0, 255), (80, 180, 255), (255, 255, 0),
+    (160, 255, 160), (200, 120, 255),
+]
+
+_label_color_map = None
+
+
+def load_label_colors():
+    global _label_color_map
+    _label_color_map = {}
+    try:
+        with open(LABEL_COLOR_FILE, 'r', encoding='utf-8') as _f:
+            raw = _json.load(_f)
+        for _k, _v in raw.items():
+            _label_color_map[ustr(_k)] = [int(_c) for _c in list(_v)[:3]]
+    except Exception:
+        pass
+    return _label_color_map
+
+
+def get_label_colors():
+    if _label_color_map is None:
+        load_label_colors()
+    return _label_color_map
+
+
+def save_label_colors(mapping):
+    global _label_color_map
+    _label_color_map = dict(mapping)
+    with open(LABEL_COLOR_FILE, 'w', encoding='utf-8') as _f:
+        _json.dump({ustr(_k): list(_v)[:3] for _k, _v in mapping.items()},
+                   _f, ensure_ascii=False, indent=2)
+
+
+def get_label_color(label):
+    """User-picked per-label color (opaque) or fall back to hash color."""
+    _rgb = get_label_colors().get(ustr(label))
+    if _rgb:
+        return _QColor(_rgb[0], _rgb[1], _rgb[2], 255)
+    return generate_color_by_text(label)
+
+
+def get_label_fill_color(label):
+    _rgb = get_label_colors().get(ustr(label))
+    if _rgb:
+        return _QColor(_rgb[0], _rgb[1], _rgb[2], 100)
+    return generate_color_by_text(label)
+# <<< label-color patch >>> end
+
+
 def have_qstring():
     """p3/qt5 get rid of QString wrapper as py3 has native unicode str type"""
     return not (sys.version_info.major >= 3 or QT_VERSION_STR.startswith('5.'))
