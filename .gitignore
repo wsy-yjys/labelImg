@@ -26,3 +26,9 @@ cscope*
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# local patch backups / previews (never commit)
+*.py.bak
+_icon_preview/
+_icon_backup_*/
+_install_backup_*/

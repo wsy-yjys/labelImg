@@ -1,6 +1,27 @@
 History
 =======
 
+1.9.0 (2026-12-30) -- wsy-yjys review build
+-------------------------------------------
+
+Custom build for large-scale box review (infrared small-target data).
+
+Features
+
+* Selected / hovered / dragged boxes are no longer filled, outline only
+  (``patches/labelimg_no_fill_patch.py``)
+* Switching to an image that has exactly one box selects it automatically
+  (``patches/labelimg_autoselect_single_patch.py``)
+* New application icon: hot target inside a tight box, with an "IR" badge
+
+Fixes
+
+* "Reopen last folder on start" was skipped whenever the image had been
+  opened via *Open* / *Recent files* instead of *Open Dir*: ``lastOpenDir``
+  was never recorded on those paths. It now falls back to the directory of
+  the image being viewed (``patches/labelimg_restore_dir_fallback_patch.py``)
+
+
 1.8.6 (2021-10-10)
 ------------------
 
