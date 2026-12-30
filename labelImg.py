@@ -1105,6 +1105,10 @@ class MainWindow(QMainWindow, WindowMixin):
             self.add_label(shape)
         self.update_combo_box()
         self.canvas.load_shapes(s)
+        # <<< autoselect-single patch >>> one box on this image: select it so the
+        # reviewer can drag / nudge straight away without clicking first
+        if len(self.canvas.shapes) == 1:
+            self.canvas.select_shape(self.canvas.shapes[0])
         # <<< undo patch >>> fresh undo history whenever labels are reloaded
         self._undo_reset()
 
@@ -1507,6 +1511,12 @@ class MainWindow(QMainWindow, WindowMixin):
             settings[SETTING_LAST_OPEN_DIR] = self.last_open_dir
         else:
             settings[SETTING_LAST_OPEN_DIR] = ''
+        # <<< restore-dir-fallback patch >>> opened via Open / recent file:
+        # last_open_dir was never set, so derive it from the image being viewed
+        if not settings[SETTING_LAST_OPEN_DIR] and self.file_path:
+            _d = os.path.dirname(ustr(self.file_path))
+            if os.path.isdir(_d):
+                settings[SETTING_LAST_OPEN_DIR] = _d
         # <<< restore-last-file patch >>> remember the image being viewed
         # (official code wipes SETTING_FILENAME in dir mode on purpose)
         settings['lastOpenFile'] = ustr(self.file_path) if self.file_path else ''
