@@ -537,7 +537,8 @@ class Canvas(QWidget):
         Shape.label_font_size = self.label_font_size
         for shape in self.shapes:
             if (shape.selected or not self._hide_background) and self.isVisible(shape):
-                shape.fill = shape.selected or shape == self.h_shape
+# <<< no-fill patch >>>
+                shape.fill = False  # never fill: keep the box outline only
                 shape.paint(p)
         if self.current:
             self.current.paint(p)
